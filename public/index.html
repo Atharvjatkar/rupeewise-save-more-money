@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RupeeWise — Spend Smarter &amp; Save More</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">₹</div>
+        <div>
+          <h1>RupeeWise</h1>
+          <p class="subtitle">Spend Smarter. Save More. • 50/30/20 Money Copilot</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="score-pill" id="health-score-pill" title="RupeeWise Financial Health Score">
+          <span class="score-label">Health Score</span>
+          <strong id="health-score-value">--/100</strong>
+        </div>
+        <button type="button" class="btn btn-secondary" id="toggle-profile-btn">
+          Income &amp; Wage Settings
+        </button>
+      </div>
+    </header>
+
+    <section class="profile-drawer hidden" id="profile-drawer" aria-label="Profile Settings">
+      <form id="profile-form" class="inline-form">
+        <div class="field">
+          <label for="monthly-income-goal">Monthly Income Target (₹)</label>
+          <input type="number" id="monthly-income-goal" min="0" step="500" required />
+        </div>
+        <div class="field">
+          <label for="hourly-rate">Hourly Work Rate (₹/hr)</label>
+          <input type="number" id="hourly-rate" min="1" step="25" required />
+        </div>
+        <button type="submit" class="btn btn-primary">Save Settings</button>
+        <button type="button" class="btn btn-ghost" id="close-profile-btn">Close</button>
+      </form>
+      <p class="helper-note">
+        Your hourly rate powers the Impulse-Buy <strong>Hours-of-Work</strong> calculator so every purchase is measured in real time worked.
+      </p>
+    </section>
+
+    <section class="kpi-grid" aria-label="Key Financial Metrics">
+      <article class="kpi-card">
+        <span class="kpi-label">Logged Income</span>
+        <strong class="kpi-value" id="kpi-income">₹0</strong>
+        <span class="kpi-sub" id="kpi-unallocated">Unallocated: ₹0</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Total Spent (Needs + Wants)</span>
+        <strong class="kpi-value" id="kpi-spent">₹0</strong>
+        <span class="kpi-sub" id="kpi-base-income">Target Base: ₹0</span>
+      </article>
+      <article class="kpi-card accent-emerald">
+        <span class="kpi-label">Allocated Savings + Jars</span>
+        <strong class="kpi-value" id="kpi-savings">₹0</strong>
+        <span class="kpi-sub" id="kpi-jars-total">In Jars: ₹0</span>
+      </article>
+      <article class="kpi-card accent-teal">
+        <span class="kpi-label">Smart Savings Reclaimed</span>
+        <strong class="kpi-value" id="kpi-reclaimed">₹0</strong>
+        <span class="kpi-sub" id="kpi-reclaimed-sub">Skipped impulses + cancelled leaks</span>
+      </article>
+    </section>
+
+    <section class="card meter-section" aria-label="50/30/20 Budget Meter">
+      <div class="section-head">
+        <div>
+          <h2>50 / 30 / 20 Budget Meter</h2>
+          <p class="section-sub">Compare your real spending against 50% Needs, 30% Wants, and 20% Savings.</p>
+        </div>
+        <span class="badge badge-neutral" id="meter-base-badge">Base: ₹0</span>
+      </div>
+
+      <div class="stacked-meter" id="stacked-meter" role="img" aria-label="Proportional 50/30/20 allocation bar">
+        <div class="meter-seg seg-needs" id="seg-needs" style="width: 0%"></div>
+        <div class="meter-seg seg-wants" id="seg-wants" style="width: 0%"></div>
+        <div class="meter-seg seg-savings" id="seg-savings" style="width: 0%"></div>
+      </div>
+
+      <div class="bucket-grid" id="bucket-grid"></div>
+    </section>
+
+    <main class="workspace-grid">
+      <div class="col-stack">
+        <!-- Expense & Income Tracker -->
+        <section class="card">
+          <div class="section-head">
+            <div>
+              <h2>Income &amp; Expense Tracker</h2>
+              <p class="section-sub">Log transactions into Needs, Wants, Savings, or Income.</p>
+            </div>
+          </div>
+
+          <form id="tx-form" class="form-grid">
+            <div class="field">
+              <label for="tx-type">Type</label>
+              <select id="tx-type">
+                <option value="expense">Expense</option>
+                <option value="income">Income</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="tx-bucket">50/30/20 Bucket</label>
+              <select id="tx-bucket">
+                <option value="needs">Needs (50%)</option>
+                <option value="wants">Wants (30%)</option>
+                <option value="savings">Savings (20%)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="tx-category">Category</label>
+              <select id="tx-category">
+                <option value="Groceries">Groceries</option>
+                <option value="Rent">Rent</option>
+                <option value="Utilities">Utilities</option>
+                <option value="Healthcare">Healthcare</option>
+                <option value="Transport">Transport</option>
+                <option value="Dining">Dining</option>
+                <option value="Shopping">Shopping</option>
+                <option value="Entertainment">Entertainment</option>
+                <option value="Subscriptions">Subscriptions</option>
+                <option value="SIP">SIP</option>
+                <option value="Emergency Fund">Emergency Fund</option>
+                <option value="Salary">Salary</option>
+                <option value="Freelance">Freelance</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="tx-amount">Amount (₹)</label>
+              <input type="number" id="tx-amount" min="1" step="1" placeholder="1250" required />
+            </div>
+            <div class="field span-2">
+              <label for="tx-desc">Description</label>
+              <input type="text" id="tx-desc" placeholder="e.g., Weekly vegetables &amp; milk" required />
+            </div>
+            <div class="field">
+              <label for="tx-date">Date</label>
+              <input type="date" id="tx-date" required />
+            </div>
+            <div class="field field-submit">
+              <button type="submit" class="btn btn-primary full-width">+ Log Entry</button>
+            </div>
+          </form>
+
+          <div class="filter-pills" id="tx-filters" role="tablist" aria-label="Transaction filters">
+            <button type="button" class="pill active" data-filter="all">All</button>
+            <button type="button" class="pill" data-filter="needs">Needs</button>
+            <button type="button" class="pill" data-filter="wants">Wants</button>
+            <button type="button" class="pill" data-filter="savings">Savings</button>
+            <button type="button" class="pill" data-filter="income">Income</button>
+          </div>
+
+          <div class="list-scroll" id="tx-list"></div>
+        </section>
+
+        <!-- Subscription Leak Tracker -->
+        <section class="card">
+          <div class="section-head">
+            <div>
+              <h2>Subscription Leak Tracker</h2>
+              <p class="section-sub">Spot forgotten recurring charges draining your yearly savings.</p>
+            </div>
+            <span class="badge badge-warn" id="leak-count-badge">0 Leaks</span>
+          </div>
+
+          <div class="sub-metrics-strip" id="sub-metrics-strip"></div>
+
+          <form id="sub-form" class="form-grid compact-grid">
+            <div class="field span-2">
+              <label for="sub-name">Service Name</label>
+              <input type="text" id="sub-name" placeholder="e.g., Music Streaming Pro" required />
+            </div>
+            <div class="field">
+              <label for="sub-amount">Cost (₹)</label>
+              <input type="number" id="sub-amount" min="1" step="1" placeholder="199" required />
+            </div>
+            <div class="field">
+              <label for="sub-cycle">Billing</label>
+              <select id="sub-cycle">
+                <option value="monthly">Monthly</option>
+                <option value="yearly">Yearly</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="sub-idle">Last Used (days ago)</label>
+              <input type="number" id="sub-idle" min="0" step="1" value="30" required />
+            </div>
+            <div class="field field-submit">
+              <button type="submit" class="btn btn-secondary full-width">+ Add Subscription</button>
+            </div>
+          </form>
+
+          <div class="item-list" id="sub-list"></div>
+        </section>
+      </div>
+
+      <div class="col-stack">
+        <!-- Savings Jars -->
+        <section class="card">
+          <div class="section-head">
+            <div>
+              <h2>Savings Jars</h2>
+              <p class="section-sub">Ring-fence money for goals with one-click top-ups.</p>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="toggle-jar-form-btn">+ New Jar</button>
+          </div>
+
+          <form id="jar-form" class="form-grid compact-grid hidden">
+            <div class="field">
+              <label for="jar-emoji">Icon</label>
+              <select id="jar-emoji">
+                <option value="🛡️">🛡️</option>
+                <option value="🌴">🌴</option>
+                <option value="💻">💻</option>
+                <option value="🏠">🏠</option>
+                <option value="🎓">🎓</option>
+                <option value="🚀">🚀</option>
+              </select>
+            </div>
+            <div class="field span-2">
+              <label for="jar-name">Jar Name</label>
+              <input type="text" id="jar-name" placeholder="e.g., Bike Downpayment" required />
+            </div>
+            <div class="field">
+              <label for="jar-target">Target (₹)</label>
+              <input type="number" id="jar-target" min="100" step="100" placeholder="50000" required />
+            </div>
+            <div class="field">
+              <label for="jar-initial">Starting (₹)</label>
+              <input type="number" id="jar-initial" min="0" step="100" value="0" />
+            </div>
+            <div class="field field-submit">
+              <button type="submit" class="btn btn-primary full-width">Create Jar</button>
+            </div>
+          </form>
+
+          <div class="jars-list" id="jars-list"></div>
+        </section>
+
+        <!-- Impulse-Buy Cool-Down Wishlist -->
+        <section class="card">
+          <div class="section-head">
+            <div>
+              <h2>Impulse-Buy Cool-Down List</h2>
+              <p class="section-sub">Pause before buying. Measure purchases in hours of work.</p>
+            </div>
+            <span class="badge badge-success" id="impulse-saved-badge">Saved: ₹0</span>
+          </div>
+
+          <form id="wish-form" class="form-grid compact-grid">
+            <div class="field span-2">
+              <label for="wish-name">What do you want to buy?</label>
+              <input type="text" id="wish-name" placeholder="e.g., Mechanical Keyboard" required />
+            </div>
+            <div class="field">
+              <label for="wish-price">Price (₹)</label>
+              <input type="number" id="wish-price" min="1" step="1" placeholder="4500" required />
+            </div>
+            <div class="field">
+              <label for="wish-hours">Pause Timer</label>
+              <select id="wish-hours">
+                <option value="24">24 Hours</option>
+                <option value="48" selected>48 Hours</option>
+                <option value="72">72 Hours</option>
+              </select>
+            </div>
+            <div class="field span-2">
+              <label for="wish-reason">Why do you want it right now?</label>
+              <input type="text" id="wish-reason" placeholder="e.g., Looks cool on social feed" />
+            </div>
+            <div class="field span-2 work-preview" id="work-preview">
+              Enter a price to see how many hours of work it costs.
+            </div>
+            <div class="field span-2">
+              <button type="submit" class="btn btn-primary full-width">Freeze Purchase in Cool-Down</button>
+            </div>
+          </form>
+
+          <div class="item-list" id="wish-list"></div>
+        </section>
+
+        <!-- Smart Money Advisor -->
+        <section class="card advisor-card">
+          <div class="section-head">
+            <div>
+              <h2>RupeeWise Smart Advisor</h2>
+              <p class="section-sub" id="advice-headline">Analyzing your budget...</p>
+            </div>
+            <span class="badge badge-neutral" id="advice-source-badge">Analyzer</span>
+          </div>
+
+          <form id="advice-form" class="advice-ask">
+            <input
+              type="text"
+              id="advice-question"
+              placeholder="Ask e.g. How can I save ₹5,000 more this month?"
+            />
+            <button type="submit" class="btn btn-primary">Ask</button>
+          </form>
+
+          <div class="advice-insights" id="advice-insights"></div>
+          <ul class="action-plan" id="advice-actions"></ul>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+{
+  "name": "rupeewise",
+  "version": "1.0.0",
+  "description": "RupeeWise — Spend Smarter & Save More (Track 3: Save More Money)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "keywords": [
+    "fintech",
+    "personal-finance",
+    "budgeting",
+    "savings",
+    "hackathon"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
