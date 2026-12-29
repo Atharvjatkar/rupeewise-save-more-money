@@ -390,4 +390,30 @@ describe('RupeeWise Smart Money Advisor (Deterministic + Sarvam Fallback)', () =
       await ctx.close();
     }
   });
+
+  it('parses natural-language INR expenses and evaluates wishlist items', async () => {
+    const ctx = await startTestServer({ seedIfMissing: true, sarvamApiKey: '' });
+    try {
+      const parsed = await requestJson(ctx.baseUrl, '/api/transactions/parse', {
+        method: 'POST',
+        body: JSON.stringify({ text: 'Paid ₹680 for Zomato dinner' }),
+      });
+      assert.equal(parsed.status, 200);
+      assert.equal(parsed.body.amount, 680);
+      assert.equal(parsed.body.bucket, 'wants');
+
+      const dash = await requestJson(ctx.baseUrl, '/api/dashboard');
+      const coolItem = dash.body.wishlist.find((w) => w.status === 'cooling');
+      if (coolItem) {
+        const evalRes = await requestJson(ctx.baseUrl, `/api/wishlist/${coolItem.id}/evaluate`, {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        assert.equal(evalRes.status, 200);
+        assert.ok(evalRes.body.evaluation.verdict);
+      }
+    } finally {
+      await ctx.close();
+    }
+  });
 });

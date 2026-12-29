@@ -4,6 +4,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const sarvamSuite = require('./sarvam-suite');
 
 const DEFAULT_PORT = Number(process.env.PORT) || 3003;
 const DEFAULT_PUBLIC_DIR = path.join(__dirname, 'public');
@@ -536,10 +537,145 @@ function generateDeterministicAdvice(dashboard, question = '') {
   };
 }
 
-async function generateSmartAdvice(dashboard, question, sarvamApiKey, fetchImpl = globalThis.fetch) {
-  const fallback = generateDeterministicAdvice(dashboard, question);
+function parseTransactionDeterministic(text) {
+  const raw = String(text || '').trim();
+  const numMatch = raw.match(/(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d+)?)/i);
+  const amount = numMatch ? Math.max(1, Math.round(Number(numMatch[1].replace(/,/g, '')) || 100)) : 500;
+  const lower = raw.toLowerCase();
+  const isIncome = /\b(received|salary|credited|freelance|income|bonus|refund)\b/.test(lower);
+  let category = 'Dining';
+  if (isIncome) {
+    category = /freelance|client|project/.test(lower) ? 'Freelance' : 'Salary';
+  } else if (/rent|pg|flat|landlord/.test(lower)) category = 'Rent';
+  else if (/grocer|blinkit|zepto|bigbasket|milk|veg|sabzi/.test(lower)) category = 'Groceries';
+  else if (/electric|wifi|broadband|bill|recharge|water|gas/.test(lower)) category = 'Utilities';
+  else if (/metro|uber|ola|cab|auto|petrol|fuel|train|flight/.test(lower)) category = 'Transport';
+  else if (/medic|doctor|pharmacy|hospital|health/.test(lower)) category = 'Healthcare';
+  else if (/sip|mutual|ppf|fd|invest|emergency|savings/.test(lower)) category = 'SIP';
+  else if (/netflix|spotify|prime|subscription|hotstar/.test(lower)) category = 'Subscriptions';
+  else if (/movie|concert|game|entertainment/.test(lower)) category = 'Entertainment';
+  else if (/amazon|flipkart|myntra|shoe|shirt|keyboard|shop/.test(lower)) category = 'Shopping';
+
+  const type = isIncome ? 'income' : 'expense';
+  const bucket = isIncome ? 'income' : inferBucket(category);
+  return {
+    source: 'deterministic',
+    type,
+    bucket,
+    category,
+    amount,
+    description: raw.slice(0, 120) || `${category} entry`
+  };
+}
+
+async function parseTransactionWithAI(text, sarvamApiKey, fetchImpl = globalThis.fetch) {
+  const fallback = parseTransactionDeterministic(text);
   if (!sarvamApiKey || typeof fetchImpl !== 'function') {
     return fallback;
+  }
+  try {
+    const res = await fetchImpl('https://api.sarvam.ai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'api-subscription-key': sarvamApiKey,
+        Authorization: `Bearer ${sarvamApiKey}`
+      },
+      body: JSON.stringify({
+        model: 'sarvam-105b-conversations',
+        temperature: 0.1,
+        max_tokens: 250,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Parse an Indian personal finance entry into strict JSON: {"type":"expense|income","bucket":"needs|wants|savings|income","category":"Groceries|Rent|Utilities|Healthcare|Transport|Dining|Shopping|Entertainment|Subscriptions|SIP|Emergency Fund|Salary|Freelance","amount":number,"description":"short label"}. Return JSON only.'
+          },
+          { role: 'user', content: String(text || '').slice(0, 300) }
+        ]
+      }),
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!res.ok) return fallback;
+    const data = await res.json();
+    const parsed = sarvamSuite.parseJsonFromLLM(data?.choices?.[0]?.message?.content || '');
+    if (!parsed || !Number.isFinite(Number(parsed.amount)) || Number(parsed.amount) <= 0) {
+      return fallback;
+    }
+    const type = parsed.type === 'income' ? 'income' : 'expense';
+    const bucket = type === 'income' ? 'income' : ['needs', 'wants', 'savings'].includes(parsed.bucket) ? parsed.bucket : fallback.bucket;
+    return {
+      source: 'sarvam',
+      type,
+      bucket,
+      category: String(parsed.category || fallback.category).trim(),
+      amount: round2(Number(parsed.amount)),
+      description: String(parsed.description || fallback.description).trim().slice(0, 120)
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+async function evaluateWishlistWithAI(item, dashboard, sarvamApiKey, fetchImpl = globalThis.fetch) {
+  const hourlyRate = dashboard?.profile?.hourlyRate || 500;
+  const hoursOfWork = round2(item.price / hourlyRate);
+  const fallback = {
+    source: 'deterministic',
+    impulseRisk: hoursOfWork >= 4 || /cool|want|crav|sale|deal/i.test(item.reason || ''),
+    impulseConfidence: hoursOfWork >= 4 ? 0.78 : 0.62,
+    bucket: /course|book|health|work|laptop/i.test(`${item.itemName} ${item.reason}`) ? 'Needs' : 'Wants',
+    regretLikelihood: hoursOfWork >= 8 ? 4 : hoursOfWork >= 3 ? 3 : 2,
+    verdict: hoursOfWork >= 6 ? 'Skip & Redirect to SIP' : 'Hold Full Cool-Down'
+  };
+  if (!sarvamApiKey || typeof fetchImpl !== 'function') {
+    return fallback;
+  }
+  try {
+    const prism = await sarvamSuite.decide({
+      apiKey: sarvamApiKey,
+      fetchImpl,
+      state: `Item: ${item.itemName}, Price: ₹${item.price} (${hoursOfWork} hours of work), Reason: ${item.reason || 'Unspecified'}. User Wants spend: ${dashboard.breakdown.wants.pctOfIncome}% (target 30%), Health Score: ${dashboard.summary.healthScore}/100.`,
+      questions: {
+        impulse_risk: { type: 'noul', instructions: 'Is this likely an impulse discretionary purchase rather than a planned need?' },
+        bucket: {
+          type: 'choice',
+          instructions: 'Classify into 50/30/20 budget bucket',
+          criteria: {
+            Needs: 'Essential housing, groceries, utilities, health, work tool',
+            Wants: 'Discretionary dining, gadgets, shopping, upgrades',
+            Savings: 'Investments, emergency fund, debt payoff'
+          }
+        },
+        regret_likelihood: {
+          type: 'score',
+          instructions: 'Rate 48-hour buyer regret likelihood 1 to 5',
+          criteria: ['1 - Essential', '2 - Low', '3 - Moderate', '4 - Likely', '5 - Almost certain']
+        }
+      },
+      timeoutMs: 8000
+    });
+    const ans = prism?.answers;
+    if (!ans || !ans.bucket) return fallback;
+    const regret = Number(ans.regret_likelihood?.score || fallback.regretLikelihood);
+    const impulseConf = Number((ans.impulse_risk?.noul ?? fallback.impulseConfidence).toFixed(2));
+    return {
+      source: 'sarvam-prism',
+      impulseRisk: impulseConf >= 0.5,
+      impulseConfidence: impulseConf,
+      bucket: ans.bucket.choice || fallback.bucket,
+      regretLikelihood: regret,
+      verdict: regret >= 4 ? 'Skip & Redirect to Savings' : regret === 3 ? 'Wait Full Cool-Down' : 'Low Regret if Budgeted'
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+async function generateSmartAdvice(dashboard, question, sarvamApiKey, fetchImpl = globalThis.fetch, targetLanguage = 'en-IN') {
+  const fallback = generateDeterministicAdvice(dashboard, question);
+  if (!sarvamApiKey || typeof fetchImpl !== 'function') {
+    return { ...fallback, targetLanguage };
   }
 
   const promptPayload = {
@@ -563,9 +699,9 @@ async function generateSmartAdvice(dashboard, question, sarvamApiKey, fetchImpl 
         'api-subscription-key': sarvamApiKey,
       },
       body: JSON.stringify({
-        model: 'sarvam-m',
+        model: 'sarvam-105b-conversations',
         temperature: 0.3,
-        max_tokens: 350,
+        max_tokens: 500,
         messages: [
           {
             role: 'system',
@@ -591,18 +727,40 @@ async function generateSmartAdvice(dashboard, question, sarvamApiKey, fetchImpl 
       return fallback;
     }
 
-    let parsed = null;
-    try {
-      const jsonMatch = content.match(/\{[\s\S]*\}/);
-      parsed = JSON.parse(jsonMatch ? jsonMatch[0] : content);
-    } catch {
-      parsed = { headline: fallback.headline, tips: [content.trim()] };
-    }
+    const parsed = sarvamSuite.parseJsonFromLLM(content) || { headline: fallback.headline, tips: [content.trim()] };
 
     const aiTips = Array.isArray(parsed.tips) ? parsed.tips.filter(Boolean).slice(0, 4) : [];
+    const headline = typeof parsed.headline === 'string' && parsed.headline ? parsed.headline : fallback.headline;
+    const actionPlan = aiTips.length > 0 ? aiTips : fallback.actionPlan;
+
+    let translatedHeadline = null;
+    let translatedActionPlan = null;
+    if (targetLanguage && targetLanguage !== 'en-IN') {
+      try {
+        const joined = `${headline} ||| ${actionPlan.join(' ||| ')}`;
+        const tr = await sarvamSuite.translateText({
+          apiKey: sarvamApiKey,
+          fetchImpl,
+          input: joined,
+          sourceLanguageCode: 'en-IN',
+          targetLanguageCode: targetLanguage,
+        });
+        if (tr.translatedText) {
+          const parts = tr.translatedText.split('|||').map((p) => p.trim()).filter(Boolean);
+          translatedHeadline = parts[0] || tr.translatedText;
+          translatedActionPlan = parts.length > 1 ? parts.slice(1) : [tr.translatedText];
+        }
+      } catch {
+        translatedHeadline = null;
+      }
+    }
+
     return {
       source: 'sarvam',
-      headline: typeof parsed.headline === 'string' && parsed.headline ? parsed.headline : fallback.headline,
+      headline,
+      translatedHeadline,
+      translatedActionPlan,
+      targetLanguage,
       insights: [
         ...aiTips.map((tip, idx) => ({
           type: 'info',
@@ -611,7 +769,7 @@ async function generateSmartAdvice(dashboard, question, sarvamApiKey, fetchImpl 
         })),
         ...fallback.insights.slice(0, 2),
       ],
-      actionPlan: aiTips.length > 0 ? aiTips : fallback.actionPlan,
+      actionPlan,
       generatedAt: new Date().toISOString(),
     };
   } catch {
@@ -739,6 +897,17 @@ function createServer(options = {}) {
     const method = (req.method || 'GET').toUpperCase();
 
     try {
+      if (
+        await sarvamSuite.handleSarvamRoutes(req, res, pathname, method, {
+          apiKey: sarvamApiKey,
+          fetchImpl,
+          appName: 'RupeeWise',
+          appRole: 'Indian personal finance & 50/30/20 savings advisor',
+        })
+      ) {
+        return;
+      }
+
       if (pathname === '/api/health' && method === 'GET') {
         sendJson(res, 200, { ok: true, app: 'RupeeWise', sarvamConfigured: Boolean(sarvamApiKey) });
         return;
@@ -779,6 +948,18 @@ function createServer(options = {}) {
       }
 
       // Transactions
+      if (pathname === '/api/transactions/parse' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const text = String(body.text || '').trim();
+        if (!text) {
+          sendJson(res, 400, { error: 'text is required' });
+          return;
+        }
+        const parsed = await parseTransactionWithAI(text, sarvamApiKey, fetchImpl);
+        sendJson(res, 200, parsed);
+        return;
+      }
+
       if (pathname === '/api/transactions' && method === 'GET') {
         const store = storeApi.load();
         sendJson(res, 200, { transactions: computeDashboard(store).transactions });
@@ -971,6 +1152,23 @@ function createServer(options = {}) {
         return;
       }
 
+      const wishEvalMatch = pathname.match(/^\/api\/wishlist\/([^/]+)\/evaluate$/);
+      if (wishEvalMatch && method === 'POST') {
+        const id = decodeURIComponent(wishEvalMatch[1]);
+        const store = storeApi.load();
+        const item = store.wishlist.find((w) => w.id === id);
+        if (!item) {
+          sendJson(res, 404, { error: 'Wishlist item not found' });
+          return;
+        }
+        const dashboard = computeDashboard(store);
+        const evaluation = await evaluateWishlistWithAI(item, dashboard, sarvamApiKey, fetchImpl);
+        item.evaluation = evaluation;
+        storeApi.save(store);
+        sendJson(res, 200, { item, evaluation, dashboard: computeDashboard(store) });
+        return;
+      }
+
       const wishPatchMatch = pathname.match(/^\/api\/wishlist\/([^/]+)$/);
       if (wishPatchMatch && method === 'PATCH') {
         const id = decodeURIComponent(wishPatchMatch[1]);
@@ -1111,9 +1309,10 @@ function createServer(options = {}) {
       if (pathname === '/api/advice' && (method === 'GET' || method === 'POST')) {
         const body = method === 'POST' ? await readJsonBody(req) : {};
         const question = typeof body.question === 'string' ? body.question : '';
+        const targetLanguage = typeof body.targetLanguage === 'string' ? body.targetLanguage : 'en-IN';
         const store = storeApi.load();
         const dashboard = computeDashboard(store);
-        const advice = await generateSmartAdvice(dashboard, question, sarvamApiKey, fetchImpl);
+        const advice = await generateSmartAdvice(dashboard, question, sarvamApiKey, fetchImpl, targetLanguage);
         sendJson(res, 200, advice);
         return;
       }
@@ -1139,9 +1338,11 @@ function createServer(options = {}) {
 }
 
 if (require.main === module) {
+  sarvamSuite.loadDotEnv(path.join(__dirname, '.env'));
+  const port = Number(process.env.PORT) || DEFAULT_PORT;
   const server = createServer();
-  server.listen(DEFAULT_PORT, () => {
-    console.log(`RupeeWise running at http://localhost:${DEFAULT_PORT}`);
+  server.listen(port, () => {
+    console.log(`RupeeWise running at http://localhost:${port}`);
   });
 }
 

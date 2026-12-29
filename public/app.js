@@ -249,10 +249,15 @@
         const actions =
           item.status === 'cooling'
             ? `
+              <button type="button" class="btn btn-secondary btn-sm" data-wish-eval="${escapeHtml(item.id)}">Prism Check</button>
               <button type="button" class="btn btn-primary btn-sm" data-wish-status="${escapeHtml(item.id)}" data-next="skipped">Skip &amp; Save</button>
               <button type="button" class="btn btn-ghost btn-sm" data-wish-status="${escapeHtml(item.id)}" data-next="bought">Buy</button>
             `
             : `<button type="button" class="btn btn-danger-ghost" data-delete-wish="${escapeHtml(item.id)}">✕</button>`;
+
+        const evalBadge = item.evaluation
+          ? `<span class="badge badge-info">${escapeHtml(item.evaluation.verdict)} · Regret ${item.evaluation.regretLikelihood}/5 (${escapeHtml(item.evaluation.bucket)})</span>`
+          : '';
 
         return `
           <div class="item-row">
@@ -261,6 +266,7 @@
                 <span>${escapeHtml(item.itemName)}</span>
                 <span class="badge badge-info">${item.hoursOfWork}h work</span>
                 ${statusBadge}
+                ${evalBadge}
               </div>
               <div class="item-meta">
                 ${formatINR(item.price)}${item.reason ? ` • "${escapeHtml(item.reason)}"` : ''}
@@ -318,10 +324,13 @@
       .join('');
   }
 
+  let lastAdvice = null;
+
   function renderAdvice(advice) {
-    document.getElementById('advice-headline').textContent = advice.headline || '';
+    lastAdvice = advice;
+    document.getElementById('advice-headline').textContent = advice.translatedHeadline || advice.headline || '';
     const badge = document.getElementById('advice-source-badge');
-    badge.textContent = advice.source === 'sarvam' ? 'Sarvam AI' : 'Smart Analyzer';
+    badge.textContent = advice.source === 'sarvam' ? 'Sarvam AI (105B)' : 'Smart Analyzer';
     badge.className = `badge ${advice.source === 'sarvam' ? 'badge-success' : 'badge-info'}`;
 
     document.getElementById('advice-insights').innerHTML = (advice.insights || [])
@@ -335,7 +344,11 @@
       )
       .join('');
 
-    document.getElementById('advice-actions').innerHTML = (advice.actionPlan || [])
+    const plan = advice.translatedActionPlan && advice.translatedActionPlan.length > 0
+      ? advice.translatedActionPlan
+      : advice.actionPlan || [];
+
+    document.getElementById('advice-actions').innerHTML = plan
       .map((step) => `<li>${escapeHtml(step)}</li>`)
       .join('');
   }
@@ -401,6 +414,33 @@
         }
       }
     });
+
+    const txAiBtn = document.getElementById('tx-ai-btn');
+    if (txAiBtn) {
+      txAiBtn.addEventListener('click', async () => {
+        const raw = (document.getElementById('tx-ai-input').value || '').trim() || 'Paid ₹680 for Zomato dinner';
+        txAiBtn.disabled = true;
+        txAiBtn.textContent = 'Parsing...';
+        try {
+          const parsed = await api('/api/transactions/parse', {
+            method: 'POST',
+            body: JSON.stringify({ text: raw }),
+          });
+          txType.value = parsed.type || 'expense';
+          txBucket.disabled = txType.value === 'income';
+          if (parsed.type !== 'income') txBucket.value = parsed.bucket || 'wants';
+          txCategory.value = parsed.category || 'Dining';
+          document.getElementById('tx-amount').value = parsed.amount || 500;
+          document.getElementById('tx-desc').value = parsed.description || raw;
+          showToast(`Parsed via ${parsed.source === 'sarvam' ? 'Sarvam AI (105B)' : 'smart parser'} — click + Log Entry!`);
+        } catch (err) {
+          showToast(err.message);
+        } finally {
+          txAiBtn.disabled = false;
+          txAiBtn.textContent = 'AI Fill';
+        }
+      });
+    }
 
     document.getElementById('tx-form').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -550,6 +590,23 @@
     });
 
     document.getElementById('wish-list').addEventListener('click', async (e) => {
+      const evalBtn = e.target.closest('[data-wish-eval]');
+      if (evalBtn) {
+        evalBtn.disabled = true;
+        evalBtn.textContent = 'Checking...';
+        try {
+          const res = await api(`/api/wishlist/${encodeURIComponent(evalBtn.dataset.wishEval)}/evaluate`, {
+            method: 'POST',
+            body: JSON.stringify({}),
+          });
+          renderDashboard(res.dashboard);
+          showToast(`Prism Verdict: ${res.evaluation.verdict}`);
+        } catch (err) {
+          showToast(err.message);
+        }
+        return;
+      }
+
       const actionBtn = e.target.closest('[data-wish-status]');
       if (actionBtn) {
         const next = actionBtn.dataset.next;
@@ -631,15 +688,48 @@
       e.preventDefault();
       try {
         const q = document.getElementById('advice-question').value.trim();
+        const targetLanguage = document.getElementById('advice-lang')?.value || 'en-IN';
         const advice = await api('/api/advice', {
           method: 'POST',
-          body: JSON.stringify({ question: q }),
+          body: JSON.stringify({ question: q, targetLanguage }),
         });
         renderAdvice(advice);
       } catch (err) {
         showToast(err.message);
       }
     });
+
+    const speakBtn = document.getElementById('advice-speak-btn');
+    if (speakBtn) {
+      speakBtn.addEventListener('click', async () => {
+        if (!lastAdvice) return;
+        const plan = lastAdvice.translatedActionPlan?.length ? lastAdvice.translatedActionPlan : lastAdvice.actionPlan || [];
+        const text = `${lastAdvice.translatedHeadline || lastAdvice.headline}. ${plan.join('. ')}`;
+        speakBtn.disabled = true;
+        speakBtn.textContent = 'Speaking...';
+        try {
+          const res = await api('/api/sarvam/tts', {
+            method: 'POST',
+            body: JSON.stringify({
+              text,
+              languageCode: lastAdvice.targetLanguage || 'en-IN',
+              speaker: 'simran_en_customer',
+            }),
+          });
+          if (res.audioBase64) {
+            const audio = new Audio(`data:${res.mimeType || 'audio/wav'};base64,${res.audioBase64}`);
+            await audio.play();
+          } else if ('speechSynthesis' in window) {
+            window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+          }
+        } catch (err) {
+          showToast(err.message);
+        } finally {
+          speakBtn.disabled = false;
+          speakBtn.textContent = 'Listen';
+        }
+      });
+    }
 
     // Live countdown ticker
     setInterval(() => {
